@@ -214,7 +214,9 @@ class CollapseStructure {
   bool ruleBlockIfNoExit(FlowBlock *bl);	///< Attempt to apply BlockIf where the body does not exit
   bool ruleBlockWhileDo(FlowBlock *bl);		///< Attempt to apply the BlockWhileDo structure
   bool ruleBlockDoWhile(FlowBlock *bl);		///< Attempt to apply the BlockDoWhile structure
-  bool ruleBlockInfLoop(FlowBlock *bl);		///< Attempt to apply the BlockInfLoop structure
+  bool gotoWithOneBlock(FlowBlock *bl);
+  bool inlineTerminalGoto(FlowBlock *bl_source);
+  bool ruleBlockInfLoop(FlowBlock *bl);     ///< Attempt to apply the BlockInfLoop structure
   bool ruleBlockSwitch(FlowBlock *bl);		///< Attempt to apply the BlockSwitch structure
   bool ruleCaseFallthru(FlowBlock *bl);		///< Attempt to one switch case falling through to another
   int4 collapseInternal(FlowBlock *targetbl);	///< The main collapsing loop

@@ -26,6 +26,16 @@
 #include "ifacedecomp.hh"
 #endif
 
+#include <thread>
+#include <chrono>
+
+volatile bool debugger_present = false;
+void wait_for_debugger() {
+  if(std::getenv("DECOMPILER_DEBUG") != nullptr)
+    while (!debugger_present)
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+}
+
 namespace ghidra {
 
 #ifdef __REMOTE_SOCKET__
@@ -326,7 +336,7 @@ void DecompileAt::rawAction(void)
       }
       fd->encode(encoder,0,ghidra->getSendSyntaxTree());
       if (ghidra->getSendCCode()&&
-	  (ghidra->allacts.getCurrentName() == "decompile"))
+	  (ghidra->allacts.getCurrentName() == "decompile" || ghidra->allacts.getCurrentName() == "different"))
         ghidra->print->docFunction(fd);
     }
     encoder.closeElement(ELEM_DOC);
@@ -510,6 +520,8 @@ void GhidraDecompCapability::initialize(void)
 int main(int argc,char **argv)
 
 {
+  wait_for_debugger();
+
   using namespace ghidra;
 
   signal(SIGSEGV, &ArchitectureGhidra::segvHandler);  // Exit on SEGV errors

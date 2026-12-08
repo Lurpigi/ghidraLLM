@@ -131,18 +131,18 @@ private:
 				// the first block in outofthis should be
 				// the result of the condition being false
   static void replaceEdgeMap(vector<BlockEdge> &vec);	///< Update block references in edges with copy map
-  void addInEdge(FlowBlock *b,uint4 lab);	///< Add an edge coming into \b this
+  
   void decodeNextInEdge(Decoder &decoder,BlockMap &resolver);	///< Decode the next input edge from stream
   void halfDeleteInEdge(int4 slot);		///< Delete the \e in half of an edge, correcting indices
   void halfDeleteOutEdge(int4 slot);		///< Delete the \e out half of an edge, correcting indices
-  void removeInEdge(int4 slot);			///< Remove an incoming edge
-  void removeOutEdge(int4 slot);		///< Remove an outgoing edge
-  void replaceInEdge(int4 num,FlowBlock *b);	///< Make an incoming edge flow from a given block
-  void replaceOutEdge(int4 num,FlowBlock *b);	///< Make an outgoing edge flow to a given block
+  
+  
+  
+
   void replaceEdgesThru(int4 in,int4 out);	///< Remove \b this from flow between two blocks
   void swapEdges(void);				///< Swap the first and second \e out edges
   void setOutEdgeFlag(int4 i,uint4 lab);	///< Apply an \e out edge label
-  void clearOutEdgeFlag(int4 i,uint4 lab);	///< Remove an \e out edge label
+  
   void eliminateInDups(FlowBlock *bl);		///< Eliminate duplicate \e in edges from given block
   void eliminateOutDups(FlowBlock *bl);		///< Eliminate duplicate \e out edges to given block
   static void findDups(const vector<BlockEdge> &ref,vector<FlowBlock *> &duplist);
@@ -151,9 +151,9 @@ private:
 #ifdef BLOCKCONSISTENT_DEBUG
   void checkEdges(void);			///< Check the consistency of edge references
 #endif
-protected:
-  void setFlag(uint4 fl) { flags |= fl; }	///< Set a boolean property
-  void clearFlag(uint4 fl) { flags &= ~fl; }	///< Clear a boolean property
+// protected:
+//   void setFlag(uint4 fl) { flags |= fl; }	///< Set a boolean property
+  
 public:
   FlowBlock(void);				///< Construct a block with no edges
   virtual ~FlowBlock(void) {}			///< Destructor
@@ -354,6 +354,16 @@ public:
   static FlowBlock *findCommonBlock(FlowBlock *bl1,FlowBlock *bl2);	///< Find the common dominator of two FlowBlocks
   static FlowBlock *findCommonBlock(const vector<FlowBlock *> &blockSet);	///< Find common dominator of multiple FlowBlocks
   static FlowBlock *findCondition(FlowBlock *bl1,int4 edge1,FlowBlock *bl2,int4 edge2,int4 &slot1);
+
+  //VERY TEMPORARY
+  void addInEdge(FlowBlock *b,uint4 lab);	///< Add an edge coming into \b this
+  void removeInEdge(int4 slot);			///< Remove an incoming edge
+  void removeOutEdge(int4 slot);		///< Remove an outgoing edge
+  void replaceInEdge(int4 num,FlowBlock *b);	///< Make an incoming edge flow from a given block
+  void replaceOutEdge(int4 num,FlowBlock *b);	///< Make an outgoing edge flow to a given block
+  void clearFlag(uint4 fl) { flags &= ~fl; }	///< Clear a boolean property
+  void clearOutEdgeFlag(int4 i,uint4 lab);	///< Remove an \e out edge label
+  void setFlag(uint4 fl) { flags |= fl; }	///< Set a boolean property
 };
 
 /// \brief A control-flow block built out of sub-components
@@ -365,6 +375,7 @@ public:
 class BlockGraph : public FlowBlock {
   vector<FlowBlock *> list;     	///< List of FlowBlock components within \b this super-block
   void addBlock(FlowBlock *bl);		///< Add a component FlowBlock
+  void addBlockIndex(FlowBlock *bl, int4 idx);	///< Add a component FlowBlock at given index
   void forceOutputNum(int4 i);		///< Force number of outputs
   void selfIdentify(void);		///< Inherit our edges from the edges of our components
   void identifyInternal(BlockGraph *ident,const vector<FlowBlock *> &nodes);
@@ -412,6 +423,7 @@ public:
 				// Factory functions
   FlowBlock *newBlock(void);							///< Build a new plain FlowBlock
   BlockBasic *newBlockBasic(Funcdata *fd);					///< Build a new BlockBasic
+  BlockBasic *newBlockBasicIndex(Funcdata *fd, int4 idx);			///< Build a new BlockBasic at given index
 
 				// Factory (identify) routines
   BlockCopy *newBlockCopy(FlowBlock *bl);					///< Build a new BlockCopy
@@ -468,7 +480,7 @@ class BlockBasic: public FlowBlock {
   void copyRange(const BlockBasic *bb) { cover = bb->cover; }	///< Copy address ranges from another basic block
   void mergeRange(const BlockBasic *bb) { cover.merge(bb->cover); }	///< Merge address ranges from another basic block
   void setOrder(void);					///< Reset the \b SeqNum::order field for all PcodeOp objects in this block
-  void removeOp(PcodeOp *inst);				///< Remove PcodeOp from \b this basic block
+  
 public:
   BlockBasic(Funcdata *fd) { data = fd; }		///< Construct given the underlying function
   Funcdata *getFuncdata(void) { return data; }		///< Return the underlying Funcdata object
@@ -505,6 +517,8 @@ public:
   PcodeOp *findMultiequal(const vector<Varnode *> &varArray);		///< Find MULTIEQUAL with given inputs
   PcodeOp *earliestUse(Varnode *vn);
   static bool liftVerifyUnroll(vector<Varnode *> &varArray,int4 slot);	///< Verify given Varnodes are defined with same PcodeOp
+
+  void removeOp(PcodeOp *inst);				///< Remove PcodeOp from \b this basic block
 };
 
 /// \brief This class is used to mirror the BlockBasic objects in the fixed control-flow graph for a function

@@ -1303,10 +1303,11 @@ void Funcdata::opFlipInPlaceExecute(vector<PcodeOp *> &fliplist)
     else {
       opSetOpcode(op,opc);
       if (flipyes) {
-	opSwapInput(op,0,1);
-
-	if ((opc == CPUI_INT_LESSEQUAL)||(opc == CPUI_INT_SLESSEQUAL))
-	  replaceLessequal(op);
+	      opSwapInput(op,0,1);
+        string currentAction = getArch()->allacts.getCurrentName();
+        //if(currentAction != "different")
+	        if ((opc == CPUI_INT_LESSEQUAL)||(opc == CPUI_INT_SLESSEQUAL))
+	          replaceLessequal(op);
       }
     }
   }

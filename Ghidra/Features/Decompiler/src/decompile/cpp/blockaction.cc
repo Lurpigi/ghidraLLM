@@ -15,6 +15,8 @@
  */
 #include "blockaction.hh"
 #include "funcdata.hh"
+#include "ghidra_process.hh"
+#include <stack>
 
 namespace ghidra {
 
@@ -1313,6 +1315,76 @@ bool CollapseStructure::ruleBlockCat(FlowBlock *bl)
   return true;
 }
 
+string safeGetActionName(FlowBlock *bl) {
+    // PcodeOp *lastOp = bl->lastOp();
+    // if (lastOp == (PcodeOp *)0) return "";
+    // Funcdata *fd = lastOp->getParent()->getFuncdata();
+    // if (fd == (Funcdata *)0) return "";
+    // Architecture *arch = fd->getArch();
+    // if (arch == (Architecture *)0) return "";
+    // return arch->allacts.getCurrentName();
+
+    return "different";
+}
+
+#include <fstream>
+static void debugBlock(const std::string& context, FlowBlock* bl) {
+    std::ofstream f("/tmp/decomp_debug.log", std::ios::app);
+    if (f.is_open()) {
+        f << "--------------------------" << std::endl;
+        f << "=== " << context << " ===" << std::endl;
+        bl->printRaw(f);
+        f << std::endl;
+        f << "=====================" << std::endl;
+        f.close();
+    }
+}
+
+
+// This logic is optimized to detect and collapse simple BlockGoto instances
+// (which would otherwise be structured as 'goto LABEL').
+bool CollapseStructure::inlineTerminalGoto(FlowBlock *bl_source) {
+
+    BlockGoto *goto_bl = (BlockGoto*)bl_source;
+    FlowBlock *bl_target;
+    for(int4 i=0; i<goto_bl->sizeOut(); i++) {
+        if (goto_bl->isGotoOut(i)) {
+            bl_target = goto_bl->getOut(i);
+            break;
+        }
+    }
+
+    if (bl_target->sizeOut() != 0) {  //only final block
+        return false;
+    }
+    
+    FlowBlock *leaf_target = bl_target->getFrontLeaf();
+
+    if (leaf_target == nullptr || (leaf_target->getType() != FlowBlock::t_basic && leaf_target->getType() != FlowBlock::t_copy)) {
+        return false; 
+    }
+    BlockCopy *new_inline_block = graph.newBlockCopy(leaf_target);
+    new_inline_block->setFlag(FlowBlock::f_duplicate_block);
+    
+    std::vector<std::pair<FlowBlock*, int4>> predecessors_info;
+    
+    for (int4 i = 0; i < bl_source->sizeIn(); ++i) { 
+        predecessors_info.push_back({bl_source->getIn(i), bl_source->getInRevIndex(i)});
+    }
+    for (const auto& pair : predecessors_info) {
+        FlowBlock* pred = pair.first;
+        int4 out_idx = pair.second;
+        graph.switchEdge(pred, bl_source, new_inline_block);
+        pred->clearOutEdgeFlag(out_idx, FlowBlock::f_goto_edge);
+    }
+    graph.removeBlock(bl_source);
+    if (bl_target->sizeIn() == 0) {
+        graph.removeBlock(bl_target); 
+    }
+    
+    return true;
+}
+
 /// Try to find an OR conditions (finding ANDs by duality) starting with the given FlowBlock.
 /// The top of the OR should not perform \e gotos, the edge to the \b orblock should not
 /// be \e exit or \e loopback
@@ -1370,6 +1442,38 @@ bool CollapseStructure::ruleBlockOr(FlowBlock *bl)
   return false;
 }
 
+bool isBranchWithGoto(FlowBlock *bl) {
+    // Check if either branch has a goto edge, Walk both branches to their structured leaves 
+    //( a goto edge is a pcode goto of a block that isnt the next block checking indexes)
+    std::stack<FlowBlock*> st;
+    std::set<FlowBlock*> visited;
+
+    FlowBlock *frontLeaf = bl->getFrontLeaf();
+    st.push(frontLeaf);
+    debugBlock("Checking isBranchWithGoto start", bl);
+    while(!st.empty()) {
+      FlowBlock *cur = st.top();
+      st.pop();
+      
+      if(!visited.insert(cur).second) continue;
+      if(cur->hasInteriorGoto()) { 
+          return true;
+      }
+      int4 so = cur->sizeOut(); 
+      for(int4 k = 0; k < so; ++k) {
+          //"goto", "break" or "continue"
+          if (cur->isGotoOut(k)) {
+              return true; 
+          } 
+          FlowBlock *nxt = cur->getOut(k) != cur->getOut(k)->getFrontLeaf() ? cur->getOut(k)->getFrontLeaf() : cur->getOut(k);
+          if(nxt == cur) continue; 
+          
+          st.push(nxt);
+      }
+    }
+    return false;
+}
+
 /// Try to structure a \e proper if structure (with no \b else clause) starting from the given FlowBlock.
 /// The edge to the clause should not be an \e exit or \e loopbottom.
 /// The outgoing edges can be \e exit or \e loopbottom.
@@ -1378,7 +1482,7 @@ bool CollapseStructure::ruleBlockOr(FlowBlock *bl)
 bool CollapseStructure::ruleBlockProperIf(FlowBlock *bl)
 
 {
-  FlowBlock *clauseblock,*outblock;
+  FlowBlock *outblock, *clauseblock;
   int4 i;
 
   if (bl->sizeOut() != 2) return false; // Must be binary condition
@@ -1387,21 +1491,57 @@ bool CollapseStructure::ruleBlockProperIf(FlowBlock *bl)
   if (bl->getOut(1) == bl) return false;
   if (bl->isGotoOut(0)) return false; // Neither branch must be unstructured
   if (bl->isGotoOut(1)) return false;
+  string currAction = safeGetActionName(bl);
   for(i=0;i<2;++i) {
     clauseblock = bl->getOut(i);
-    if (clauseblock->sizeIn() != 1) continue; // Nothing else can hit clauseblock
-    if (clauseblock->sizeOut() != 1) continue; // Only one way out of clause
+    
+    //if (clauseblock-> sizeOut() != 1) continue; // Only one exit from clause
+    if(currAction == "different"){
+      if (clauseblock->sizeIn() < 1) continue; // Nothing else can hit clauseblock
+      if (clauseblock->sizeOut() < 1) continue; // Must be at least one way out of clause
+    }else{
+      if (clauseblock->sizeIn() != 1) continue; // Nothing else can hit clauseblock
+      if (clauseblock->sizeOut() != 1) continue; // Only one way out of clause
+    }
     if (clauseblock->isSwitchOut()) continue; // Don't use switch (possibly with goto edges)
     if (!bl->isDecisionOut(i)) continue; // Don't use loopbottom or exit
-    if (clauseblock->isGotoOut(0)) continue; // No unstructured jumps out of clause
-    outblock = clauseblock->getOut(0);
-    if (outblock != bl->getOut(1-i)) continue; // Path after clause must be the same
 
-    if (i==0) {			// Clause must be true
-      if (bl->negateCondition(true))
-	dataflow_changecount += 1;
+    //since we allow multiple in and out for different action, we need to check all out edges
+    for(int4 j=0;j<clauseblock->sizeOut();++j) {
+       if (clauseblock->isGotoOut(j)) continue; // No unstructured jumps out of clause
     }
+    //if (clauseblock->isGotoOut(0)) continue; // No unstructured jumps out of clause
 
+    outblock = clauseblock->getOut(0);
+    //if(currAction != "different"){
+      if (outblock != bl->getOut(1-i)) continue; // Path after clause must be the same
+  /* }else{
+      if (outblock != bl->getOut(1-i)) {
+        bool matchFound = false;
+        FlowBlock *fallthrough = bl->getOut(1-i);
+        for(int4 j=0; j<clauseblock->sizeOut(); j++) {
+          if(clauseblock->getOut(j) == fallthrough) {
+            matchFound = true;
+            break;
+          }
+        }
+        if(!matchFound) continue; 
+
+      }
+    }*/
+    if(currAction == "different"){
+      int4 so = clauseblock->sizeOut();
+      for(int4 j=0;j<so;++j) {
+        if (clauseblock->getOut(j) == bl) return false; // Don't use loop branch
+      }
+    }
+    //if(currAction != "different"){
+      if (i==0) {			// Clause must be true
+        if (bl->negateCondition(true))
+          dataflow_changecount += 1;
+      }
+   // }
+    debugBlock("if", bl);
     graph.newBlockIf(bl,clauseblock);
     return true;
   }
@@ -1422,14 +1562,42 @@ bool CollapseStructure::ruleBlockIfElse(FlowBlock *bl)
   if (bl->isSwitchOut()) return false;
   if (!bl->isDecisionOut(0)) return false;
   if (!bl->isDecisionOut(1)) return false;
+  string currAction = safeGetActionName(bl);
 
   tc = bl->getTrueOut();
   fc = bl->getFalseOut();
+  //if (tc->sizeIn() != 1) 
+    // if(currAction != "different"){
+    //   return false; // Nothing else must hit true clause
+    // }else{
+    //   if (fc->sizeIn() == 1) {
+    //     //swap tc and fc
+    //     //debugBlock("ifelse swapping branches", bl);
+    //     //debugBlock("ifelse true branch before swap", tc);
+    //     //debugBlock("ifelse false branch before swap", fc);
+    //     if (bl->negateCondition(true))
+    //       dataflow_changecount += 1;
+    //     tc = bl->getTrueOut();
+    //     fc = bl->getFalseOut();
+    //     //debugBlock("ifelse true branch after swap", tc);
+    //     //debugBlock("ifelse false branch after swap", fc);
+    //   }else{
+    //     return false;
+    //   }
+    // }
+  
   if (tc->sizeIn() != 1) return false; // Nothing else must hit true clause
   if (fc->sizeIn() != 1) return false; // Nothing else must hit false clause
-
-  if (tc->sizeOut() != 1) return false; // Only one exit from clause
   if (fc->sizeOut() != 1) return false; // Only one exit from clause
+  if (tc->sizeOut() != 1) return false; // Only one exit from clause
+
+  if(currAction != "different"){
+    // Nothing else must hit false clause
+  }else{
+   //if (fc->sizeIn() < 1) return false; // Nothing else must hit false clause
+  }
+  
+  
   outblock = tc->getOut(0);
   if (outblock == bl) return false; // No loops
   if (outblock != fc->getOut(0)) return false; // Clauses must exit to same place
@@ -1439,6 +1607,19 @@ bool CollapseStructure::ruleBlockIfElse(FlowBlock *bl)
   if (tc->isGotoOut(0)) return false;
   if (fc->isGotoOut(0)) return false;
   
+
+  //put the branch with goto as false branch
+  if(currAction == "different"/* && isBranchWithGoto(tc)*/) {
+    //debugBlock("ifelse true branch has goto", tc);
+    //debugBlock("ifelse block->", bl);
+    //swap tc and fc
+    if (bl->negateCondition(true))
+      dataflow_changecount += 1;
+    tc = bl->getTrueOut();
+    fc = bl->getFalseOut();
+  }
+  
+  debugBlock("ifelse", bl);
   graph.newBlockIfElse(bl,tc,fc);
   return true;
 }
@@ -1457,6 +1638,10 @@ bool CollapseStructure::ruleBlockGoto(FlowBlock *bl)
 	graph.newBlockMultiGoto(bl,i);
 	return true;
       }
+    // if(inlineTerminalGoto(bl)) {
+    //     dataflow_changecount += 1;
+    //     return true;
+    // }
       if (sizeout == 2) {
 	if (!bl->isGotoOut(1)) { // True branch must be goto
 	  if (bl->negateCondition(true))
@@ -1466,8 +1651,8 @@ bool CollapseStructure::ruleBlockGoto(FlowBlock *bl)
 	return true;
       }
       if (sizeout == 1) {
-	graph.newBlockGoto(bl);
-	return true;
+        graph.newBlockGoto(bl);
+        return true;
       }
     }
   }
@@ -1492,7 +1677,20 @@ bool CollapseStructure::ruleBlockIfNoExit(FlowBlock *bl)
   if (bl->isGotoOut(1)) return false;
   for(i=0;i<2;++i) {
     clauseblock = bl->getOut(i);
-    if (clauseblock->sizeIn() != 1) continue; // Nothing else must hit clause
+    string currentAction = safeGetActionName(bl);
+    if(currentAction =="different"){
+      if (clauseblock->sizeIn() < 1) continue; // Nothing else must hit clause
+    }else{
+      if (clauseblock->sizeIn() != 1) continue; // Nothing else must hit clause
+    }
+
+    if(currentAction == "different"){
+      int4 so = clauseblock->sizeOut();
+      for(int4 j=0;j<so;++j) {
+        if (clauseblock->getOut(j) == bl) return false; // Don't use loop branch
+      }
+    }
+    
     if (clauseblock->sizeOut() != 0) continue; // Must be no way out of clause
     if (clauseblock->isSwitchOut()) continue;
     if (!bl->isDecisionOut(i)) continue;
@@ -1505,11 +1703,131 @@ bool CollapseStructure::ruleBlockIfNoExit(FlowBlock *bl)
       if (bl->negateCondition(true))
 	dataflow_changecount += 1;
     }
+    debugBlock("ifnoexit", bl);
     graph.newBlockIf(bl,clauseblock);
     return true;
   }
   return false;
 }
+
+
+// bool CollapseStructure::ruleBlockWhileDo(FlowBlock *bl)
+
+// {
+//   FlowBlock *clauseblock;
+//   int4 i;
+//   bool trypreferred = false;
+
+//   if (bl->sizeOut() != 2) return false; // Must be binary condition
+//   if (bl->isSwitchOut()) return false;
+//   if (bl->getOut(0) == bl) return false; // No loops at this point
+//   if (bl->getOut(1) == bl) trypreferred = true;
+//   if (bl->isInteriorGotoTarget()) return false;
+//   if (bl->isGotoOut(0)) return false;
+//   if (bl->isGotoOut(1)) return false;
+//   for(i=0;i<2;++i) {
+//     if (trypreferred){
+//       if (bl->getOut(i) != bl) continue; // Must loop back on itself
+//       if (i==0) {			// must loop on true condition
+//         if (bl->negateCondition(true))
+//           dataflow_changecount += 1;
+//       }
+//       FlowBlock *blockIn = bl->getIn(0);
+//       FlowBlock *condition = bl->getOut(0);
+//       for(int j=0;j<blockIn->sizeOut();++j){
+//         if(blockIn->getOut(j) == bl){
+//           blockIn->replaceOutEdge(j,condition); // the block before point to condition now
+//         }
+//       }
+//       clauseblock = bl->getOut(1);
+//       if(clauseblock->sizeOut() < 1) return false;
+//       if(clauseblock->getOut(0) != bl){
+//         condition->replaceOutEdge(0,bl);
+//       }
+//       bl->replaceOutEdge(1,condition);
+
+//       clauseblock = bl;
+//       bl = condition;
+//       debugBlock("blockIn whiledo", blockIn);
+//       debugBlock("bl whiledo", bl);
+//       if (bl->sizeOut() > 0 && bl->getOut(0))
+//         debugBlock("bl0 whiledo", bl->getOut(0));
+//       if (bl->sizeOut() > 1 && bl->getOut(1))
+//         debugBlock("bl1 whiledo", bl->getOut(1));
+//       debugBlock("clauseblock whiledo", clauseblock);
+//       debugBlock("clauseblock0 whiledo", clauseblock->getOut(0));
+//       debugBlock("clauseblock1 whiledo", clauseblock->getOut(1));
+//       //bl->replaceOutEdge(0,bl);
+//       //bl->lastOp();
+//     }else{
+//       clauseblock = bl->getOut(i);
+//       if (clauseblock->sizeIn() != 1) continue; // Nothing else must hit clause
+//       if (clauseblock->sizeOut() != 1) continue; // Only one way out of clause
+//       if (clauseblock->isSwitchOut()) continue;
+//       if (clauseblock->getOut(0) != bl) continue; // Clause must loop back to bl
+//    }
+//     bool overflow = bl->isComplex(); // Check if we need to use overflow syntax
+//     if ((i==0)!=overflow) {			// clause must be true out of bl unless we use overflow syntax
+//       if (bl->negateCondition(true))
+// 	      dataflow_changecount += 1;
+//     }
+//     BlockWhileDo *newbl = graph.newBlockWhileDo(bl,clauseblock);
+//     if (overflow)
+//       newbl->setOverflowSyntax();
+//     return true;
+//   }
+//   return false;
+
+/*if (trypreferred){
+      
+      FlowBlock *original_bl = bl;
+      FlowBlock *exit_target = original_bl->getOut(0);
+      
+      PcodeOp *cond_op = original_bl->lastOp(); //CBRANCH CMP
+      
+      if (cond_op == (PcodeOp *)0 || !cond_op->isBranch()) {
+          return false;
+      }
+
+      BlockBasic *bl_basic = cond_op->getParent(); 
+      if (bl_basic == (BlockBasic *)0) return false;
+      Funcdata *fd = bl_basic->getFuncdata();
+      if (fd == (Funcdata *)0) return false;
+      int4 idx = bl_basic->getIndex();
+      FlowBlock *blockIn = original_bl->getIn(0); 
+      int4 slot_blockIn_bl = original_bl->getInRevIndex(0);
+
+      BlockBasic *new_cond_block = graph.newBlockBasicIndex(fd, idx);
+      
+      fd->opUninsert(cond_op); 
+      fd->opInsertEnd(cond_op, new_cond_block);
+
+      graph.moveOutEdge(blockIn, slot_blockIn_bl, new_cond_block); 
+
+      original_bl->removeOutEdge(1);
+      original_bl->removeOutEdge(0);
+
+      graph.addEdge(original_bl, new_cond_block); 
+
+      graph.addEdge(new_cond_block, original_bl);
+      graph.addEdge(new_cond_block, exit_target);
+      
+      bl = new_cond_block;
+      clauseblock = original_bl;
+
+      debugBlock("parent whiledo", clauseblock->getParent());
+      debugBlock("bl whiledo", bl);
+      debugBlock("clauseblock whiledo", clauseblock);
+      
+
+      //bl->replaceOutEdge(0,bl);
+      //bl->lastOp();
+    }else{*/
+// }
+//DEBUGGING FUNCTION
+
+
+
 
 /// Try to find a while/do structure, starting with a given FlowBlock.
 /// Any \e break or \e continue must have already been collapsed as some form of \e goto.
@@ -1520,7 +1838,7 @@ bool CollapseStructure::ruleBlockWhileDo(FlowBlock *bl)
 {
   FlowBlock *clauseblock;
   int4 i;
-
+  string currAction = safeGetActionName(bl);
   if (bl->sizeOut() != 2) return false; // Must be binary condition
   if (bl->isSwitchOut()) return false;
   if (bl->getOut(0) == bl) return false; // No loops at this point
@@ -1529,17 +1847,36 @@ bool CollapseStructure::ruleBlockWhileDo(FlowBlock *bl)
   if (bl->isGotoOut(0)) return false;
   if (bl->isGotoOut(1)) return false;
   for(i=0;i<2;++i) {
-    clauseblock = bl->getOut(i);
-    if (clauseblock->sizeIn() != 1) continue; // Nothing else must hit clause
-    if (clauseblock->sizeOut() != 1) continue; // Only one way out of clause
-    if (clauseblock->isSwitchOut()) continue;
-    if (clauseblock->getOut(0) != bl) continue; // Clause must loop back to bl
-
+        clauseblock = bl->getOut(i);
+        if (clauseblock->sizeIn() != 1) continue; // Nothing else must hit clause
+        
+       // if (currAction != "different"){
+          if (clauseblock->sizeOut() != 1) continue; // Only one way out of clause
+          //debugBlock("clauseblock whiledo sizeout1", clauseblock);
+          //debugBlock("clauseblock whiledo sizeout1 is this block:", clauseblock->getOut(0));
+          if (clauseblock->isSwitchOut()) continue;
+          if (clauseblock->getOut(0) != bl) continue; // Clause must loop back to bl
+        // }else{
+        //   if (clauseblock->sizeOut() < 1) continue;
+        //   if (clauseblock->isSwitchOut()) continue;
+        //   if (clauseblock->getOut(0) != bl){
+        //     bool loopsBack = true;
+        //     for (int4 j = 0; j < clauseblock->sizeOut(); ++j) {
+        //       if (clauseblock->getOut(j) != bl) {
+        //         loopsBack = false;
+        //         break;
+        //       }
+        //     }
+        //     if (!loopsBack) continue;
+        //   }
+        // }
+   //}
     bool overflow = bl->isComplex(); // Check if we need to use overflow syntax
     if ((i==0)!=overflow) {			// clause must be true out of bl unless we use overflow syntax
       if (bl->negateCondition(true))
-	dataflow_changecount += 1;
+	      dataflow_changecount += 1;
     }
+    debugBlock("newbl whiledo parent", clauseblock->getParent());
     BlockWhileDo *newbl = graph.newBlockWhileDo(bl,clauseblock);
     if (overflow)
       newbl->setOverflowSyntax();
@@ -1561,12 +1898,33 @@ bool CollapseStructure::ruleBlockDoWhile(FlowBlock *bl)
   if (bl->isSwitchOut()) return false;
   if (bl->isGotoOut(0)) return false;
   if (bl->isGotoOut(1)) return false;
+  string currAction = safeGetActionName(bl);
   for(i=0;i<2;++i) {
-    if (bl->getOut(i) != bl) continue; // Must loop back on itself
+    
+    if (bl->getOut(i) != bl){
+      if (currAction != "different")
+        continue; // Must loop back on itself
+      else{
+        /*FlowBlock *out_i = bl->getOut(i);
+        bool loopsBack = false;
+        for (int4 j = 0; j < out_i->sizeOut(); ++j) {
+          if (out_i->getOut(j) == bl) {
+            loopsBack = true;
+            break;
+          }
+        }
+        if (!loopsBack)*/ continue;
+      }
+    }
     if (i==0) {			// must loop on true condition
       if (bl->negateCondition(true))
 	dataflow_changecount += 1;
     }
+    //debugBlock("parent do while", bl->getParent());
+    // debugBlock("block do while in0", bl->getIn(0));
+    // debugBlock("bl dowhile", bl);
+    // debugBlock("bl0 dowhile", bl->getOut(0));
+    // debugBlock("bl1 dowhile", bl->getOut(1));
     graph.newBlockDoWhile(bl);
     return true;
   }
@@ -1779,57 +2137,61 @@ int4 CollapseStructure::collapseInternal(FlowBlock *targetbl)
       index = 0;
       isolated_count = 0;
       while(index < graph.getSize()) {
-	if (targetbl == (FlowBlock *)0) {
-	  bl = graph.getBlock(index);
-	  index += 1;
-	}
-	else {
-	  bl = targetbl;		// Pick out targeted block
-	  change = true;		// but force a change so we still go through all blocks
-	  targetbl = (FlowBlock *)0; // Only target the block once
-	  index = graph.getSize();
-	}
-	if ((bl->sizeIn()==0)&&(bl->sizeOut()==0)) { // A completely collapsed block
-	  isolated_count += 1;
-	  continue;		// This does not constitute a chanage
-	}
-	// Try each rule on the block
-	if (ruleBlockGoto(bl)) {
-	  change = true;
-	  continue;
-	}
-	if (ruleBlockCat(bl)) {
-	  change = true;
-	  continue;
-	}
-	if (ruleBlockProperIf(bl)) {
-	  change = true;
-	  continue;
-	}
-	if (ruleBlockIfElse(bl)) {
-	  change = true;
-	  continue;
-	}
-	if (ruleBlockWhileDo(bl)) {
-	  change = true;
-	  continue;
-	}
-	if (ruleBlockDoWhile(bl)) {
-	  change = true;
-	  continue;
-	}
-	if (ruleBlockInfLoop(bl)) {
-	  change = true;
-	  continue;
-	}
-	if (ruleBlockSwitch(bl)) {
-	  change = true;
-	  continue;
-	}
-	//      if (ruleBlockOr(bl)) {
-	//	change = true;
-	//	continue;
-	//      }
+        if (targetbl == (FlowBlock *)0) {
+          bl = graph.getBlock(index);
+          index += 1;
+        }
+        else {
+          bl = targetbl;		// Pick out targeted block
+          change = true;		// but force a change so we still go through all blocks
+          targetbl = (FlowBlock *)0; // Only target the block once
+          index = graph.getSize();
+        }
+        if ((bl->sizeIn()==0)&&(bl->sizeOut()==0)) { // A completely collapsed block
+          isolated_count += 1;
+          continue;		// This does not constitute a chanage
+        }
+        // Try each rule on the block
+        if (ruleBlockGoto(bl)) {
+          change = true;
+          continue;
+        }
+        if (ruleBlockCat(bl)) {
+          change = true;
+          continue;
+        }        
+        if (ruleBlockProperIf(bl)) {
+          change = true;
+          continue;
+        }
+        if (ruleBlockIfElse(bl)) {
+          change = true;
+          continue;
+        }        
+        if (ruleBlockWhileDo(bl)) {
+          change = true;
+          continue;
+        }
+        if (ruleBlockDoWhile(bl)) {
+          change = true;
+          continue;
+        }
+        if (ruleBlockInfLoop(bl)) {
+          change = true;
+          continue;
+        }
+        if (ruleBlockSwitch(bl)) {
+          change = true;
+          continue;
+        }
+        // if (gotoWithOneBlock(bl)) { // Convert goto to direct edge if only one block targets the goto
+        //   change = true;
+        //   break;
+        // }
+        //      if (ruleBlockOr(bl)) {
+        //	change = true;
+        //	continue;
+        //      }
       }
     } while(change);
     // Applying IfNoExit rule too early can cause other (preferable) rules to miss
@@ -1838,15 +2200,16 @@ int4 CollapseStructure::collapseInternal(FlowBlock *targetbl)
     for(index=0;index<graph.getSize();++index) {
       bl = graph.getBlock(index);
       if (ruleBlockIfNoExit(bl)) { // If no other change is possible but still blocks left, try ifnoexit
-	fullchange = true;
-	break;
+        fullchange = true;
+        break;
       }
       if (ruleCaseFallthru(bl)) { // Check for fallthru cases in a switch
-	fullchange = true;
-	break;
+        fullchange = true;
+        break;
       }
     }
   } while(fullchange);
+  debugBlock("collapse complete", bl->getParent());
   return isolated_count;
 }
 
@@ -2110,7 +2473,8 @@ void ConditionalJoin::clear(void)
 int4 ActionStructureTransform::apply(Funcdata &data)
 
 {
-  data.getStructure().finalTransform(data);
+  //if(ghidra->allacts.getCurrentName() != "different")
+     data.getStructure().finalTransform(data);
   return 0;
 }
 

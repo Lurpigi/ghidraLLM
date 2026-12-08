@@ -549,6 +549,25 @@ public:
 /// (function inputs, branch conditions, ...) For each propagation
 /// the particular op being passed through can transform the
 /// "bit usage" vector of the output to obtain the input.
+
+class ActionPreferWhile : public Action {
+public:
+    ActionPreferWhile(const string &g)
+        : Action(rule_onceperfunc, "PreferWhile", g) {}
+
+    virtual Action *clone(const ActionGroupList &grouplist) const override {
+        if (!grouplist.contains(getGroup()))
+            return (Action *)0;
+        return new ActionPreferWhile(getGroup());
+    }
+
+    virtual int4 apply(Funcdata &data) override;
+
+private:
+    bool isDoWhilePattern(FlowBlock *bl);
+    bool safeToConvert(FlowBlock *body);
+};
+
 class ActionDeadCode : public Action {
   static void pushConsumed(uintb val,Varnode *vn,vector<Varnode *> &worklist);
   static void propagateConsumed(vector<Varnode *> &worklist);

@@ -5410,6 +5410,42 @@ int4 ActionInferTypes::apply(Funcdata &data)
   return 0;
 }
 
+
+  /// \class CRulePreferWhile
+  /// \brief Prefer structuring loops as while-loops
+  int4 ActionPreferWhile::apply(Funcdata &data) {
+    FlowBlock *root = data.getStructure().getBlock(0);
+    if (root == nullptr) return 0;
+
+    if(isDoWhilePattern(root)) {
+      
+      //root->negateCondition(true);
+     
+        /**/
+        return 1;
+      }
+      
+      return 0;
+  }
+
+
+
+bool ActionPreferWhile::isDoWhilePattern(
+    FlowBlock *bl)
+{
+  int4 i;
+
+  if (bl->sizeOut() != 2) return false; // Must be binary condition
+  if (bl->isSwitchOut()) return false;
+  if (bl->isGotoOut(0)) return false;
+  if (bl->isGotoOut(1)) return false;
+  for(i=0;i<2;++i) {
+    if (bl->getOut(i) != bl) continue; // Must loop back on itself
+    return true;
+  }
+  return false;
+}
+
 /// (Re)build the default \e root Actions: decompile, jumptable, normalize, paramid, register, firstpass
 void ActionDatabase::buildDefaultGroups(void)
 
@@ -5425,6 +5461,16 @@ void ActionDatabase::buildDefaultGroups(void)
 			    "unreachable", "subvar", "floatprecision",
 			    "conditionalexe", "" };
   setGroup("decompile",members);
+
+  const char *personalized[] = { "base", "protorecovery", "protorecovery_a", "deindirect", "localrecovery",
+			    "deadcode", "typerecovery", "stackptrflow",
+			    "blockrecovery", "stackvars", "deadcontrolflow", "switchnorm",
+			    "cleanup", "splitcopy", "splitpointer", "merge", "dynamic", "casts", "analysis",
+			    "fixateglobals", "fixateproto", "constsequence",
+			    "segment", "returnsplit", "nodejoin", "doubleload", "doubleprecis",
+			    "unreachable", "subvar", "floatprecision",
+			    "conditionalexe", "changes", "" };
+  setGroup("different",personalized);
 
   const char *jumptab[] = { "base", "noproto", "localrecovery", "deadcode", "stackptrflow",
 			    "stackvars", "analysis", "segment", "subvar", "normalizebranches", "conditionalexe", "" };
@@ -5465,6 +5511,8 @@ void ActionDatabase::universalAction(Architecture *conf)
   ActionPool *actcleanup;
   ActionGroup *actstackstall;
   AddrSpace *stackspace = conf->getStackSpace();
+
+  string currentAction = conf->allacts.getCurrentName();
 
   act = new ActionRestartGroup(Action::rule_onceperfunc,"universal",1);
   registerAction(universalname,act);
@@ -5671,6 +5719,7 @@ void ActionDatabase::universalAction(Architecture *conf)
       actmainloop->addAction( new ActionConditionalConst("analysis") );
     }
     actfullloop->addAction( actmainloop );
+    actfullloop->addAction( new ActionPreferWhile("changes") );
     actfullloop->addAction( new ActionLikelyTrash("protorecovery") );
     actfullloop->addAction( new ActionDirectWrite("protorecovery_a", true) );
     actfullloop->addAction( new ActionDirectWrite("protorecovery_b", false) );

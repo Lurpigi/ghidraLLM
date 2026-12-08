@@ -15,5 +15,13 @@
 SCRIPT_FILE="$(readlink -f "$0" 2>/dev/null || readlink "$0" 2>/dev/null || echo "$0")"
 SCRIPT_DIR="${SCRIPT_FILE%/*}"
 
+# Check if the first command line argument is "DEBUG"
+if [ "$1" == "DEBUG" ]; then
+    export DECOMPILER_DEBUG=1
+    echo "DECOMPILER_DEBUG mode enabled."
+    # Remove the "DEBUG" argument from "$@" so it's not passed to Ghidra
+    shift
+fi
+
 # Launch Ghidra
 "${SCRIPT_DIR}"/support/launch.sh bg jdk Ghidra "${MAXMEM}" "" ghidra.GhidraRun "$@"

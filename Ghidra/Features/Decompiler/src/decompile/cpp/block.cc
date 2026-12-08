@@ -874,6 +874,21 @@ void BlockGraph::addBlock(FlowBlock *bl)
   list.push_back(bl);
 }
 
+/// Add the given FlowBlock to the list and make \b this the parent
+/// \param bl is the given FlowBlock
+/// \param idx is the index to assign to the FlowBlock
+void BlockGraph::addBlockIndex(FlowBlock *bl, int4 idx)
+
+{
+  bl->index = idx;
+  bl->parent = this;
+  // Insert bl at position idx, shifting elements to the right
+  list.insert(list.begin() + idx, bl);
+  for (int4 i = idx; i < list.size(); ++i) {
+    list[i]->index = i;
+  }
+}
+
 /// Force \b this FlowBlock to have the indicated number of outputs.
 /// Create edges back into itself if necessary.
 /// \param i is the number of out edges to force
@@ -1675,6 +1690,15 @@ BlockBasic *BlockGraph::newBlockBasic(Funcdata *fd)
   return ret;
 }
 
+BlockBasic *BlockGraph::newBlockBasicIndex(Funcdata *fd, int4 idx)
+
+{
+  BlockBasic *ret = new BlockBasic(fd);
+  addBlockIndex(ret, idx);
+  return ret;
+}
+
+
 /// Add the new BlockCopy to \b this
 /// \param bl is the FlowBlock underlying the copy
 /// \return the new BlockCopy
@@ -2391,7 +2415,7 @@ bool BlockBasic::isComplex(void) const
   list<PcodeOp *>::const_iterator iter,iter2;
   PcodeOp *inst,*d_op;
   Varnode *vn;
-  int4 statement,maxref;
+  int4 statement,maxref,limit_statements;
 
   // Is this block too complicated for a condition.
   // We count the number of statements in the block
@@ -2414,31 +2438,32 @@ bool BlockBasic::isComplex(void) const
 				// This is a conservative version of 
 				// Varnode::calc_explicit
       bool yesstatement = false;
-      if (vn->hasNoDescend())
-	yesstatement = true;
-      else if (vn->isAddrTied())	// Being conservative
-	yesstatement = true;
+      const string &currentAction = data->getArch()->allacts.getCurrentName();
+      limit_statements = 2;//(currentAction != "different")?2:4;
+     if (vn->hasNoDescend() /*&& currentAction != "different"*/)
+	      yesstatement = true;
+       else if (vn->isAddrTied() /*&& currentAction != "different"*/)	// Being conservative
+	      yesstatement = true;
       else {
-	int4 totalref = 0;	// Number of references to this variable
+	      int4 totalref = 0;	// Number of references to this variable
 	
-	for(iter2=vn->beginDescend();iter2!=vn->endDescend();++iter2) {
-	  d_op = *iter2;
-	  if (d_op->isMarker()||(d_op->getParent() != this)) { // Variable used outside of block
-	    yesstatement = true;
-	    break;
-	  }
-	  totalref += 1;
-	  if (totalref > maxref) {	// If used too many times
-	    yesstatement = true; // consider defining op as a statement
-	    break;
-	  }
-	}
+        for(iter2=vn->beginDescend();iter2!=vn->endDescend();++iter2) {
+          d_op = *iter2;
+          if (d_op->isMarker()||(d_op->getParent() != this)) { // Variable used outside of block
+            yesstatement = true;
+            break;
+          }
+          totalref += 1;
+          if (totalref > maxref) {	// If used too many times
+            yesstatement = true; // consider defining op as a statement
+            break;
+          }
+        }
       }
       if (yesstatement)
-	statement += 1;
+	      statement += 1;
     }
-
-    if (statement >2) return true;
+    if (statement > limit_statements) return true;
   }
   return false;
 }
@@ -3356,9 +3381,26 @@ FlowBlock *BlockWhileDo::nextFlowAfter(const FlowBlock *bl) const
 void BlockWhileDo::finalTransform(Funcdata &data)
 
 {
+  // Simplification style
+  const string &currentAction = data.getArch()->allacts.getCurrentName();
   BlockGraph::finalTransform(data);
   if (!data.getArch()->analyze_for_loops) return;
-  if (hasOverflowSyntax()) return;
+  if (hasOverflowSyntax()) 
+    // if (currentAction == "different"){// LukeSerne 
+    // // Maybe we have since been optimised so the condition is no longer too complex...
+    // FlowBlock *check = getFrontLeaf();
+    // if (check == (FlowBlock *)0) return;
+    // BlockBasic *cond = (BlockBasic *)check->subBlock(0);
+    // // The condition needs to be a 'simple' basic block (i.e. not a list of multiple blocks, or an
+    // // if-statement, or something else) and it needs to not be complex (i.e. representable in a
+    // // single statement).
+    // if (!(cond->subBlock(0)->getType() == t_copy && !cond->isComplex())) return;
+
+    // // Unmark this block as having overflow syntax
+    // clearFlag(f_whiledo_overflow);
+    // cond->negateCondition(true);
+ //}else
+      return; // Still too complex
   FlowBlock *copyBl = getFrontLeaf();
   if (copyBl == (FlowBlock *)0) return;
   BlockBasic *head = (BlockBasic *)copyBl->subBlock(0);

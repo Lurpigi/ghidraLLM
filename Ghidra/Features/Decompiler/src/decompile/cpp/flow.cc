@@ -1113,7 +1113,14 @@ void FlowInfo::inlineEZClone(const FlowInfo &inlineflow,const Address &calladdr)
     PcodeOp *op = *iter;
     if (op->code() == CPUI_RETURN) break;
     SeqNum myseq(calladdr,op->getSeqNum().getTime());
-    data.cloneOp(op,myseq);
+    string currentAction = glb->allacts.getCurrentName();
+    if(currentAction != "different")
+      data.cloneOp(op,myseq);
+    else{
+      PcodeOp *cloneop = data.cloneOp(op,myseq);
+      if (cloneop->isCallOrBranch())
+        xrefInlinedBranch(cloneop);
+    }
   }
   // Because we are processing only straightline code and it is all getting assigned to one
   // address, we don't touch unprocessed, addrlist, or visited
@@ -1142,9 +1149,28 @@ bool FlowInfo::testHardInlineRestrictions(Funcdata *inlinefd,PcodeOp *op,Address
     }
     PcodeOp *nextop = *iter;
     retaddr = nextop->getAddr();
+    string currentAction = glb->allacts.getCurrentName();
     if (op->getAddr() == retaddr) {
-      inline_head->warning("Return address prevents inlining here",op->getAddr());
-      return false;
+      if(currentAction == "different"){
+        // special case if the next op is a 'RETURN' - then we can tail-call and let
+        // the return in the inlined function handle the return from this function.
+        if (nextop->code() != CPUI_RETURN) {
+          ostringstream ss;
+          ss << "call op: '";
+          op->printRaw(ss);
+          ss << "'; next op: '";
+          nextop->printRaw(ss);
+          ss << "'";
+          inline_head->warning("CALL needs to be last p-code op at address, but isn't: " + ss.str(), op->getAddr());
+          return false;
+        }
+        // set an invalid address so the return of the inlined function will not
+        // be changed to a BRANCH op
+        retaddr = Address();
+      }else{
+        inline_head->warning("Return address prevents inlining here",op->getAddr());
+        return false;
+      }
     }
     // If the inlining "jumps back" this starts a new basic block
     data.opMarkStartBasic(nextop);
@@ -1160,7 +1186,13 @@ bool FlowInfo::checkEZModel(void) const
   list<PcodeOp *>::const_iterator iter = obank.beginDead();
   while(iter != obank.endDead()) {
     PcodeOp *op = *iter;
-    if (op->isCallOrBranch()) return false;
+    string currentAction = glb->allacts.getCurrentName();
+    // if(currentAction == "different"){
+    //   if (op->isBranch() && !(((op->code() == CPUI_BRANCH) || (op->code() == CPUI_CBRANCH)) && op->getIn(0)->isConstant())) return false;
+    // }
+    // else{
+      if (op->isCallOrBranch()) return false;
+    //}
     ++iter;
   }
   return true;

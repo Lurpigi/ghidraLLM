@@ -511,7 +511,7 @@ int4 ActionGroup::apply(Funcdata &data)
   if (status != status_mid)
     state = list.begin();	// Initialize the derived action
   for(;state!=list.end();++state) {
-    res = (*state)->perform(data);
+    res = (*state)->perform(data);//SEGMFAULT
     if (res>0) {		// A change was made
       count  += res;
       if (checkActionBreak()) {	// Check if this is an action breakpoint
